@@ -49,16 +49,21 @@ function initCounters() {
 
 function initReveal() {
   const items = document.querySelectorAll('[data-reveal]');
-  if (!items.length) return;
+  if (!items.length || !('IntersectionObserver' in window)) return;
   const observer = new IntersectionObserver(function (entries, obs) {
     entries.forEach(function (entry) {
       if (entry.isIntersecting) {
-        entry.target.classList.add('visible');
+        entry.target.classList.replace('reveal-pending', 'reveal-in');
         obs.unobserve(entry.target);
       }
     });
-  }, { threshold: 0.15 });
-  items.forEach(function (el) { observer.observe(el); });
+  }, { rootMargin: '0px 0px -40px 0px' });
+  items.forEach(function (el) {
+    // Lo que ya se ve al cargar no se oculta (evita parpadeos)
+    if (el.getBoundingClientRect().top < window.innerHeight) return;
+    el.classList.add('reveal-pending');
+    observer.observe(el);
+  });
 }
 
 function initMegaMenu() {
