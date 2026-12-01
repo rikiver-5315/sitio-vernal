@@ -13,7 +13,6 @@ npm install
 
 1. Copiar `.env.example` a `.env`
 2. Agregar tu `ANTHROPIC_API_KEY` de Anthropic
-3. (Opcional) Agregar Redis URL para rate limiting
 
 ```bash
 cp .env.example .env
@@ -94,17 +93,6 @@ Analiza hechos de un caso penal.
 }
 ```
 
-### GET `/api/check-analysis-status`
-
-Verifica si el usuario ya usó su análisis diario.
-
-**Response:**
-```json
-{
-  "alreadyUsed": false
-}
-```
-
 ### GET `/health`
 
 Chequea estado del servidor.
@@ -119,10 +107,9 @@ Chequea estado del servidor.
 
 ## Rate Limiting
 
-- 1 análisis por usuario por 24 horas
-- Fingerprint basado en: IP + User-Agent + Accept-Language + fecha
-- Sin Redis: rate limiting deshabilitado (desarrollo local)
-- Con Redis: persiste en caché de 24 horas
+- 5 análisis exitosos por IP cada 24 horas
+- Además, 10 solicitudes por IP por minuto
+- El contador vive en memoria: se reinicia si el servidor se reinicia
 
 ## Troubleshooting
 
@@ -130,7 +117,7 @@ Chequea estado del servidor.
 Verificar que `ANTHROPIC_API_KEY` esté en `.env` o variables de entorno de Render.
 
 ### Error: "Rate limit exceeded"
-Usuario ya usó su análisis diario. Intenta mañana.
+Se alcanzó el tope de análisis. Volver a intentar en 24 horas.
 
 ### Error: "Analysis failed"
 Revisar logs de Render: https://render.com/dashboard (Web Service → Logs)
@@ -139,7 +126,6 @@ Revisar logs de Render: https://render.com/dashboard (Web Service → Logs)
 
 - **Express** - Web framework
 - **Anthropic API** - Claude para análisis
-- **Redis** - Rate limiting (opcional)
 - **CORS** - Cross-origin requests desde frontend
 
 ---

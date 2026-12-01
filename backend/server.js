@@ -2,10 +2,8 @@ import express from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
 import rateLimit from 'express-rate-limit';
-import { createClient } from 'redis';
 import dotenv from 'dotenv';
 import { analyzeCase } from './utils/ai.js';
-import { generateFingerprint } from './utils/fingerprint.js';
 
 dotenv.config();
 
@@ -14,24 +12,6 @@ const PORT = process.env.PORT || 3001;
 // El "Origin" que envía el navegador es SOLO protocolo+dominio, sin ruta
 // (ej. "https://rikiver-5315.github.io", nunca "https://rikiver-5315.github.io/sitio-vernal").
 const FRONTEND_URL = process.env.FRONTEND_URL || 'https://rikiver-5315.github.io';
-
-// Redis client setup (opcional: solo persiste el límite de "1 análisis por día").
-// Si no hay REDIS_URL, no se intenta conectar — evita reintentos infinitos en los logs.
-let redis = null;
-if (process.env.REDIS_URL) {
-  try {
-    redis = createClient({ url: process.env.REDIS_URL });
-    redis.on('error', (err) => console.error('Redis client error:', err.message));
-    await redis.connect();
-    console.log('✓ Redis connected');
-  } catch (err) {
-    console.log('⚠ Redis unavailable, running in offline mode:', err.message);
-    if (redis) await redis.disconnect().catch(() => {});
-    redis = null;
-  }
-} else {
-  console.log('ℹ REDIS_URL no configurada — límite diario deshabilitado (rate-limit por IP sigue activo)');
-}
 
 // Seguridad y confianza en proxy (Render está detrás de un proxy → req.ip real)
 app.set('trust proxy', 1);
@@ -50,10 +30,10 @@ app.use(cors({
 // Frena el abuso económico del endpoint de IA (VULN-01).
 const apiLimiter = rateLimit({
   windowMs: 60 * 1000,       // 1 minuto
-  max: 5,                    // 5 solicitudes por IP por minuto
+  max: 10,                   // 10 solicitudes por IP por minuto
   standardHeaders: true,
   legacyHeaders: false,
-  message: { error: 'Demasiadas solicitudes. Esperá un minuto e intentá de nuevo.' }
+  message: { error: 'Rate limit exceeded', message: 'Demasiadas solicitudes. Esperá un minuto e intentá de nuevo.' }
 });
 app.use('/api/', apiLimiter);
 
@@ -62,23 +42,23 @@ app.get('/health', (req, res) => {
   res.json({ status: 'ok', timestamp: new Date().toISOString() });
 });
 
-// Rate limit check
-async function checkRateLimit(fingerprint) {
-  if (!redis) return { allowed: true, alreadyUsed: false };
-
-  const key = `analysis:${fingerprint}`;
-  const exists = await redis.exists(key);
-
-  if (exists) {
-    return { allowed: false, alreadyUsed: true };
+// Tope de análisis de IA: 5 por IP cada 24 horas. Solo cuentan los exitosos.
+// El contador vive en memoria: se reinicia si el servidor se reinicia.
+const DAILY_LIMIT = 5;
+const dailyLimiter = rateLimit({
+  windowMs: 24 * 60 * 60 * 1000,
+  max: DAILY_LIMIT,
+  skipFailedRequests: true,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: {
+    error: 'Rate limit exceeded',
+    message: `Ya usaste tus ${DAILY_LIMIT} análisis. Podés volver a intentar en 24 horas.`
   }
-
-  await redis.setEx(key, 86400, '1'); // 24 hours
-  return { allowed: true, alreadyUsed: false };
-}
+});
 
 // Analysis endpoint
-app.post('/api/analyze-case', async (req, res) => {
+app.post('/api/analyze-case', dailyLimiter, async (req, res) => {
   try {
     const { facts } = req.body;
 
@@ -89,18 +69,6 @@ app.post('/api/analyze-case', async (req, res) => {
 
     if (facts.length < 80 || facts.length > 1500) {
       return res.status(400).json({ error: 'Facts must be between 80 and 1500 characters' });
-    }
-
-    // Check rate limit
-    const fingerprint = generateFingerprint(req);
-    const { allowed, alreadyUsed } = await checkRateLimit(fingerprint);
-
-    if (!allowed) {
-      return res.status(429).json({
-        error: 'Rate limit exceeded',
-        message: 'Ya utilizaste tu análisis en las últimas 24 horas. Intenta mañana.',
-        alreadyUsed
-      });
     }
 
     // Analyze case
@@ -120,25 +88,6 @@ app.post('/api/analyze-case', async (req, res) => {
       error: 'Analysis failed',
       message: 'No pudimos procesar tu análisis. Intenta de nuevo en unos minutos.'
     });
-  }
-});
-
-// Check analysis status
-app.get('/api/check-analysis-status', async (req, res) => {
-  try {
-    const fingerprint = generateFingerprint(req);
-
-    if (!redis) {
-      return res.json({ alreadyUsed: false });
-    }
-
-    const key = `analysis:${fingerprint}`;
-    const exists = await redis.exists(key);
-
-    res.json({ alreadyUsed: !!exists });
-  } catch (error) {
-    console.error('Error checking status:', error);
-    res.status(500).json({ error: 'Check failed' });
   }
 });
 

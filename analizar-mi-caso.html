@@ -112,6 +112,10 @@
       0%, 100% { opacity: 0.3; }
       50% { opacity: 1; }
     }
+    #case-form button:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
     .analysis-result {
       animation: slideIn 0.4s ease-out;
     }
@@ -233,6 +237,8 @@
       </button>
     </form>
 
+    <p id="cupo-analisis" aria-live="polite" style="margin: 0.75rem 0 1rem; text-align: center; font-size: 0.9rem; color: var(--gris);"></p>
+
     <div id="error-container"></div>
     <div id="loading-container"></div>
     <div id="result-container"></div>
@@ -306,8 +312,42 @@
 
     const submitButton = caseForm.querySelector('button[type="submit"]');
 
+    // Tope de 5 análisis cada 24 horas (el servidor también lo controla)
+    const LIMITE = 5;
+    const VENTANA_MS = 24 * 60 * 60 * 1000;
+    const CLAVE_USOS = 'analisisIA';
+    const cupo = document.getElementById('cupo-analisis');
+
+    function usosRecientes() {
+      try {
+        return JSON.parse(localStorage.getItem(CLAVE_USOS) || '[]').filter((t) => Date.now() - t < VENTANA_MS);
+      } catch (e) {
+        return [];
+      }
+    }
+
+    function registrarUso() {
+      try {
+        localStorage.setItem(CLAVE_USOS, JSON.stringify([...usosRecientes(), Date.now()]));
+      } catch (e) { /* sin almacenamiento: queda el control del servidor */ }
+    }
+
+    function actualizarCupo() {
+      const quedan = Math.max(LIMITE - usosRecientes().length, 0);
+      submitButton.disabled = quedan === 0;
+      cupo.innerHTML = quedan > 0
+        ? `Análisis disponibles: <strong>${quedan} de ${LIMITE}</strong> cada 24 horas.`
+        : `<strong>Ya usaste tus ${LIMITE} análisis.</strong> Podés volver en 24 horas o <a href="contacto.html" style="text-decoration: underline;">consultar con el abogado</a>.`;
+    }
+
+    actualizarCupo();
+
     caseForm.addEventListener('submit', async (e) => {
       e.preventDefault();
+      if (usosRecientes().length >= LIMITE) {
+        actualizarCupo();
+        return;
+      }
 
       const facts = factsInput.value.trim();
 
@@ -334,18 +374,25 @@
 
         const data = await response.json();
 
+        if (response.status === 429) {
+          loadingContainer.innerHTML = '';
+          showError(data.message || 'Alcanzaste el límite de análisis.');
+          return;
+        }
+
         if (!response.ok) {
           throw new Error(data.message || 'Error del servidor');
         }
 
         loadingContainer.innerHTML = '';
+        registrarUso();
         showResult(data.data);
 
       } catch (error) {
         loadingContainer.innerHTML = '';
         showError(`Error: ${error.message}. Intente nuevamente o contacte al abogado.`);
       } finally {
-        submitButton.disabled = false;
+        actualizarCupo();
       }
     });
 
